@@ -1,0 +1,141 @@
+$root = Get-Location
+Write-Host "`n=== Using folder: $root ===" -ForegroundColor Cyan
+
+if (-not (Test-Path (Join-Path $root "init.cmd"))) {
+    Write-Host "ERROR: init.cmd not found in $root. Wrong folder?" -ForegroundColor Red
+    pause
+    exit 1
+}
+
+$runBuild   = Read-Host "Build financial backend? (y/n)"
+$runBundles  = Read-Host "Run build_cli_bundle.cmd financial app/app-signature? (y/n)"
+$runServices = Read-Host "Run services? (y/n)"
+$seedDb      = Read-Host "Seed the database? (y/n)"
+
+function Run-Step {
+    param([string]$Label, [string]$Command, [string]$WorkDir = $root)
+    Write-Host "`n>>> $Label <<<" -ForegroundColor Green
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    Push-Location $WorkDir
+    cmd /c "$Command"
+    $exitCode = $LASTEXITCODE
+    Pop-Location
+    $sw.Stop()
+    if ($exitCode -ne 0) {
+        Write-Host "FAILED: $Label (exit code $exitCode)" -ForegroundColor Red
+        pause
+        exit $exitCode
+    }
+    Write-Host "Completed: $Label ($([math]::Round($sw.Elapsed.TotalSeconds, 1))s)" -ForegroundColor DarkGreen
+}
+
+function Run-Step-Logged {
+    param([string]$Label, [string]$Command, [string]$WorkDir, [int]$TailLines = 10)
+    Write-Host "`n>>> $Label <<<" -ForegroundColor Green
+    $logFile = [System.IO.Path]::GetTempFileName()
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    Push-Location $WorkDir
+    cmd /c "$Command" 2>&1 | Tee-Object -FilePath $logFile
+    $exitCode = $LASTEXITCODE
+    Pop-Location
+    $sw.Stop()
+
+    Write-Host "`n--- Last $TailLines lines ---" -ForegroundColor Magenta
+    Get-Content $logFile -Tail $TailLines | ForEach-Object { Write-Host $_ }
+    Write-Host "---" -ForegroundColor Magenta
+    Remove-Item $logFile -ErrorAction SilentlyContinue
+
+    if ($exitCode -ne 0) {
+        Write-Host "FAILED: $Label (exit code $exitCode)" -ForegroundColor Red
+        pause
+        exit $exitCode
+    }
+    Write-Host "Completed: $Label ($([math]::Round($sw.Elapsed.TotalSeconds, 1))s)" -ForegroundColor DarkGreen
+}
+
+function Wait-ForGateway {
+    param([string]$Url = "http://localhost:9000/gateway/app/", [int]$TimeoutSeconds = 120, [int]$IntervalSeconds = 3)
+    Write-Host "`n>>> Waiting for services to come online ($Url) <<<" -ForegroundColor Green
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($sw.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
+        try {
+            $response = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop
+            if ($response.StatusCode -eq 200) {
+                Write-Host "Gateway is online! ($([math]::Round($sw.Elapsed.TotalSeconds, 1))s)" -ForegroundColor DarkGreen
+                return
+            }
+        } catch {}
+        $elapsed = [math]::Round($sw.Elapsed.TotalSeconds, 0)
+        Write-Host "  Still waiting... ($elapsed/$TimeoutSeconds s)" -ForegroundColor DarkYellow
+        Start-Sleep -Seconds $IntervalSeconds
+    }
+    Write-Host "WARNING: Gateway did not respond within $TimeoutSeconds seconds. Continuing anyway..." -ForegroundColor Red
+}
+
+Push-Location $root
+try {
+    # 1) init.cmd
+    if ($runInit -eq "y") {
+        Run-Step "init.cmd" "init.cmd"
+    } else {
+        Write-Host "`n>>> Skipping init.cmd <<<" -ForegroundColor Yellow
+    }
+
+    # 2) Build C# solution (Debug, skips WiX, includes codegen prebuild)
+    if ($runBuild -eq "y") {
+        $buildDir = Join-Path $root "Build"
+        Run-Step "dotnet restore" "node -e `"require('./lib_build.js').dotnetRestore('crs_sapera_light.slnf')`"" $buildDir
+        Run-Step "build codegen prebuild" "node -e `"require('./lib_build.js').build('crs_codegen_prebuild.slnf','DEBUG')`"" $buildDir
+        Run-Step "build C# solution (Debug)" "node -e `"require('./lib_build.js').build('crs_sapera_light.slnf','DEBUG')`"" $buildDir
+    } else {
+        Write-Host "`n>>> Skipping build solution <<<" -ForegroundColor Yellow
+    }
+
+    # 3) Build CLI bundles
+    if ($runBundles -eq "y") {
+        Run-Step "build_cli_bundles.cmd financial app" "build_cli_bundle.cmd financial app"
+        Run-Step "build_cli_bundles.cmd financial app-signature" "build_cli_bundle.cmd financial app-signature"
+    } else {
+        Write-Host "`n>>> Skipping build_cli_bundles.cmd <<<" -ForegroundColor Yellow
+    }
+
+    # 4) run.cmd POS & reverse_proxies_and_serve
+    if ($runServices -eq "y") {
+        Write-Host "`n>>> run.cmd POS (launching terminals) <<<" -ForegroundColor Green
+        Start-Process cmd -ArgumentList "/c", "run.cmd POS" -WorkingDirectory $root
+
+        Write-Host "`n>>> reverse_proxies_and_serve financial app (launching) <<<" -ForegroundColor Green
+        Start-Process cmd -ArgumentList "/c", "reverse_proxies_and_serve.cmd financial app-signature" -WorkingDirectory $root
+    } else {
+        Write-Host "`n>>> Skipping services <<<" -ForegroundColor Yellow
+    }
+
+    Write-Host "`n=== Build & Run complete! ===" -ForegroundColor Cyan
+
+    # 6) DB seeding
+    if ($seedDb -eq "y") {
+        # 6a) Wait for Gateway to come online before seeding
+        Wait-ForGateway
+
+        # 6b) "init and build api tests" (VS Code build task equivalent)
+        $buildDir = Join-Path $root "Build"
+        Run-Step "Init and build API tests" "node -e `"require('./lib_api_tests.js').initAndBuildApiTests()`"" $buildDir
+
+        # 6c) "Demo Tenant creation" (VS Code debug launch equivalent)
+        $apiTestsDir = Join-Path $root "Tests\ApiTests"
+        $demoDataDir = Join-Path $apiTestsDir "DemoData"
+        $jasmine     = Join-Path $apiTestsDir "node_modules\jasmine\bin\jasmine"
+
+        Run-Step-Logged "Demo Tenant creation" "node --preserve-symlinks `"$jasmine`"" $demoDataDir
+
+        # 6d) "Financial" API tests (VS Code debug launch equivalent)
+        $financialDir = Join-Path $apiTestsDir "Financial"
+        Run-Step-Logged "Financial API tests" "node --preserve-symlinks `"$jasmine`"" $financialDir
+    }
+}
+finally {
+    Pop-Location
+}
+
+Write-Host "`n=== All done! ===" -ForegroundColor Cyan
+pause

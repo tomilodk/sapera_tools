@@ -1,0 +1,74 @@
+diff --git a/Core/core-ui/address-field/address-edit/address-edit.component.ts b/Core/core-ui/address-field/address-edit/address-edit.component.ts
+index 245e0d6..f87b3c5 100644
+--- a/Core/core-ui/address-field/address-edit/address-edit.component.ts
++++ b/Core/core-ui/address-field/address-edit/address-edit.component.ts
+@@ -1,5 +1,5 @@
+ 
+-import { Component, ElementRef, OnDestroy, OnInit, ViewChild } from '@angular/core';
++import { ChangeDetectorRef, Component, ElementRef, OnDestroy, OnInit, ViewChild } from '@angular/core';
+ import { AddressEditComponentContext } from './address-edit-component.context';
+ import { FieldEdit } from '../../eav-fields/editors/components/base.edit';
+ import { AbstractControl, UntypedFormGroup } from '@angular/forms';
+@@ -36,7 +36,8 @@ export class AddressEditComponent extends FieldEdit implements OnInit, OnDestroy
+ 		public elementRef: ElementRef,
+ 		public validatorFactory: ValidatorsFactory,
+ 		protected addressParserService: AddressParserService,
+-		public controlsFactory: FormControlsFactory
++		public controlsFactory: FormControlsFactory,
++		private cdr: ChangeDetectorRef
+ 	) {
+ 		super();
+ 		this.controlName = `${this.fieldHolder.field.systemName}_${UUIDGenerator.generate()}`;
+@@ -75,10 +76,24 @@ export class AddressEditComponent extends FieldEdit implements OnInit, OnDestroy
+ 		const initialAddressType = addressTypes.find(it => this.getAddressByType(it) != null) ?? addressTypes[0];
+ 		this.setCurrentAddressType(initialAddressType);
+ 		this.controlAddress.updateValueAndValidity();
++
++		this.model.onItemAdded = () => {
++			const currentAddress = this.getCurrentAddress();
++			if (!currentAddress) {
++				const typeWithAddress = this.addressTypes.find(it => this.getAddressByType(it) != null);
++				if (typeWithAddress) {
++					this.currentAddressType = typeWithAddress;
++				}
++			}
++			this.syncAddressString();
++			this.controlAddress.updateValueAndValidity();
++			this.cdr.detectChanges();
++		};
+ 	}
+ 
+ 	ngOnDestroy(): void {
+ 		this.form.removeControl(this.controlName);
++		this.model.onItemAdded = null;
+ 	}
+ 
+ 	public currentAddressType: IAddressType;
+diff --git a/Core/core-ui/util/edit/list.edit.model.ts b/Core/core-ui/util/edit/list.edit.model.ts
+index 0607489..3399ef8 100644
+--- a/Core/core-ui/util/edit/list.edit.model.ts
++++ b/Core/core-ui/util/edit/list.edit.model.ts
+@@ -7,13 +7,14 @@ export class ListEditModel<T extends ListItemEditModelBase> {
+ 		if (initialItems)
+ 			initialItems.forEach(x => this.addExisting(x));
+ 	}
+-	
++
+ 	public get initialIds(): number[] {
+ 		return this.initialItems.filter(it => !!it.entityId).map(x => x.entityId);
+ 	}
+ 
+ 	public initialItems: T[] = [];
+ 	public items: T[] = [];
++	public onItemAdded: (() => void) | null = null;
+ 
+ 	public get isEmpty(): boolean {
+ 		return !this.items?.length;
+@@ -25,6 +26,7 @@ export class ListEditModel<T extends ListItemEditModelBase> {
+ 
+ 	public add(item: T) {
+ 		this.items.push(item);
++		this.onItemAdded?.();
+ 	}
+ 
+ 	public addToStart(item: T) {

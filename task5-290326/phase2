@@ -1,0 +1,222 @@
+diff --git a/Actors/Domain/CvrLookup/Api/CvrLookupApiService.cs b/Actors/Domain/CvrLookup/Api/CvrLookupApiService.cs
+new file mode 100644
+index 0000000..3226f29 100644
+--- /dev/null
++++ b/Actors/Domain/CvrLookup/Api/CvrLookupApiService.cs
+@@ -0,0 +1,23 @@
++#nullable enable
++using System.Collections.Generic;
++using System.Threading.Tasks;
++using Crs.Actors.Domain.CvrLookup.Api.Requests;
++using Crs.Actors.Domain.CvrLookup.Models;
++using Crs.Core.Contract.Api.Response;
++using Crs.Core.Contract.Api.Response.Result;
++using Crs.Core.Contract.Response;
++
++namespace Crs.Actors.Domain.CvrLookup.Api;
++
++public class CvrLookupApiService : ICvrLookupApiService
++{
++	public Task<Response<IReadOnlyList<CvrCompanySearchResult>>> SearchCompaniesByNameAsync(SearchCompaniesByNameRequest request)
++	{
++		return request.ExecuteAsync().ToSuccessResponseAsync();
++	}
++
++	public Task<Response<GetResult<CvrCompanyDetails>>> GetCompanyByCvrAsync(GetCompanyByCvrRequest request)
++	{
++		return request.ExecuteAsync().ToSuccessResponseAsync();
++	}
++}
+diff --git a/Actors/Domain/CvrLookup/Api/ICvrLookupApiService.cs b/Actors/Domain/CvrLookup/Api/ICvrLookupApiService.cs
+new file mode 100644
+index 0000000..c3c5bcd 100644
+--- /dev/null
++++ b/Actors/Domain/CvrLookup/Api/ICvrLookupApiService.cs
+@@ -0,0 +1,22 @@
++#nullable enable
++using System.Collections.Generic;
++using System.Threading.Tasks;
++using Crs.Actors.Domain.Contract;
++using Crs.Actors.Domain.CvrLookup.Api.Requests;
++using Crs.Actors.Domain.CvrLookup.Models;
++using Crs.Core.Api;
++using Crs.Core.Contract.Api.Attributes;
++using Crs.Core.Contract.Api.Response;
++using Crs.Core.Contract.Api.Response.Result;
++using Crs.Core.Features;
++
++namespace Crs.Actors.Domain.CvrLookup.Api;
++
++[ApiService]
++[GenerateApiService]
++[Feature(FeaturesSystemNames.BasicActors)]
++public interface ICvrLookupApiService
++{
++	Task<Response<IReadOnlyList<CvrCompanySearchResult>>> SearchCompaniesByNameAsync(SearchCompaniesByNameRequest request);
++	Task<Response<GetResult<CvrCompanyDetails>>> GetCompanyByCvrAsync(GetCompanyByCvrRequest request);
++}
+diff --git a/Actors/Domain/CvrLookup/Api/Requests/GetCompanyByCvrRequest.cs b/Actors/Domain/CvrLookup/Api/Requests/GetCompanyByCvrRequest.cs
+new file mode 100644
+index 0000000..d821d6a 100644
+--- /dev/null
++++ b/Actors/Domain/CvrLookup/Api/Requests/GetCompanyByCvrRequest.cs
+@@ -0,0 +1,31 @@
++#nullable enable
++using System.Threading.Tasks;
++using Crs.Actors.Domain.CvrLookup.Client;
++using Crs.Actors.Domain.CvrLookup.Models;
++using Crs.Core.Api;
++using Crs.Core.Contract.Api.Requests;
++using Crs.Core.Contract;
++using Crs.Core.Contract.Api.Response.Result;
++using Crs.Core.Validation.Guards;
++using Crs.Core.Validation.Guards.Validators;
++
++namespace Crs.Actors.Domain.CvrLookup.Api.Requests;
++
++public class GetCompanyByCvrRequest(ICvrApiClient cvrApiClient)
++	: Request, IAsyncServerRequest<GetResult<CvrCompanyDetails>>
++{
++	public string CvrNumber { get; private set; } = null!;
++
++	public override void Validate()
++	{
++		this.Ensure(it => it.CvrNumber).Is(AString.Which.IsRequired).IsCvr();
++	}
++
++	public async Task<GetResult<CvrCompanyDetails>> ExecuteAsync()
++	{
++		var company = await cvrApiClient.GetByCvrNumberAsync(CvrNumber);
++		return company != null
++			? GetResult.Success(company)
++			: GetResult.NotExists<CvrCompanyDetails>();
++	}
++}
+diff --git a/Actors/Domain/CvrLookup/Api/Requests/SearchCompaniesByNameRequest.cs b/Actors/Domain/CvrLookup/Api/Requests/SearchCompaniesByNameRequest.cs
+new file mode 100644
+index 0000000..0de28e1 100644
+--- /dev/null
++++ b/Actors/Domain/CvrLookup/Api/Requests/SearchCompaniesByNameRequest.cs
+@@ -0,0 +1,29 @@
++#nullable enable
++using System.Collections.Generic;
++using System.Threading.Tasks;
++using Crs.Actors.Domain.CvrLookup.Client;
++using Crs.Actors.Domain.CvrLookup.Models;
++using Crs.Core.Api;
++using Crs.Core.Contract.Api.Requests;
++using Crs.Core.Validation.Guards;
++using Crs.Core.Validation.Guards.Validators;
++
++namespace Crs.Actors.Domain.CvrLookup.Api.Requests;
++
++public class SearchCompaniesByNameRequest(ICvrApiClient cvrApiClient)
++	: Request, IAsyncServerRequest<IReadOnlyList<CvrCompanySearchResult>>
++{
++	public string Pattern { get; private set; } = null!;
++	public int MaxResults { get; private set; } = 10;
++
++	public override void Validate()
++	{
++		this.Ensure(it => it.Pattern).Is(AString.Which.IsRequired.HasMinLength(2).HasMaxLength(200));
++		this.Ensure(it => it.MaxResults).Satisfies(x => x > 0 && x <= 100);
++	}
++
++	public async Task<IReadOnlyList<CvrCompanySearchResult>> ExecuteAsync()
++	{
++		return await cvrApiClient.SearchByNameAsync(Pattern, MaxResults);
++	}
++}
+diff --git a/Actors/Domain/Metadata/AppBuilder/ActorsAppBuilderMetadataFactory.cs b/Actors/Domain/Metadata/AppBuilder/ActorsAppBuilderMetadataFactory.cs
+index 6608909..956c829 100644
+--- a/Actors/Domain/Metadata/AppBuilder/ActorsAppBuilderMetadataFactory.cs
++++ b/Actors/Domain/Metadata/AppBuilder/ActorsAppBuilderMetadataFactory.cs
+@@ -1,4 +1,5 @@
+ ﻿using System.Collections.Generic;
++using Crs.Actors.Domain.CvrLookup.Settings;
+ using Crs.ApplicationBuilder.Web.ServiceClients;
+ 
+ namespace Crs.Actors.Domain.Metadata.AppBuilder;
+@@ -7,10 +8,50 @@ public class ActorsAppBuilderMetadataFactory
+ {
+ 	public AppBuilderMetadataPackageBody Create()
+ 	{
+-		return new()
++		var result = new AppBuilderMetadataPackageBody
+ 		{
+-			HelpTags = CreateHelpTags()
++			HelpTags = CreateHelpTags(),
++			SettingValueTypes = new List<SettingValueType>(),
++			SettingsValues = new List<SettingValueEntity>()
+ 		};
++
++		FillCvrApiSettings(result);
++
++		return result;
++	}
++
++	private static void FillCvrApiSettings(AppBuilderMetadataPackageBody result)
++	{
++		var cvrCategory = new SettingCategory
++		{
++			SystemName = CvrApiSettingsConstants.CategoryName,
++			DisplayName = "CVR API settings"
++		};
++
++		var apiUsername = new SettingValueType
++		{
++			SystemName = CvrApiSettingsConstants.ApiUsername,
++			DisplayName = "CVR API username (companyName to show in user-agent to adhere to cvrapi.dk terms)",
++			Category = cvrCategory,
++			ValueKind = SettingValueKind.String
++		};
++
++		var cacheExpirationDays = new SettingValueType
++		{
++			SystemName = CvrApiSettingsConstants.CacheExpirationDays,
++			DisplayName = "Cache expiration (days)",
++			Category = cvrCategory,
++			ValueKind = SettingValueKind.Int
++		};
++
++		result.SettingValueTypes.Add(apiUsername);
++		result.SettingValueTypes.Add(cacheExpirationDays);
++
++		result.SettingsValues.Add(new SettingValueEntity
++		{
++			Type = cacheExpirationDays,
++			IntValue = CvrApiSettingsConstants.DefaultCacheExpirationDays
++		});
+ 	}
+ 
+ 	private static IList<HelpTagMetadataModel> CreateHelpTags()
+@@ -39,4 +80,4 @@ public class ActorsAppBuilderMetadataFactory
+ 			}
+ 		};
+ 	}
+-}
+\ No newline at end of file
++}
+diff --git a/Actors/Domain/ModuleInit.cs b/Actors/Domain/ModuleInit.cs
+index 09577f4..ff83190 100644
+--- a/Actors/Domain/ModuleInit.cs
++++ b/Actors/Domain/ModuleInit.cs
+@@ -17,6 +17,8 @@ using Crs.Actors.Domain.Contract.Memberships.Requests;
+ using Crs.Actors.Domain.Contract.ModelUpdates.UserReferences;
+ using Crs.Actors.Domain.Contract.Roles;
+ using Crs.Actors.Domain.Contract.Roles.Update;
++using Crs.Actors.Domain.CvrLookup.Cache;
++using Crs.Actors.Domain.CvrLookup.Client;
+ using Crs.Actors.Domain.DependenciesInitialization;
+ using Crs.Actors.Domain.Entities;
+ using Crs.Actors.Domain.Entities.ActorUpdate;
+@@ -168,6 +170,9 @@ public class ModuleInit : DomainModuleInit
+ 			IInheritanceSynchronizer<ActorsSetupInheritanceRecord>,
+ 			InheritanceSynchronizer<ActorsSetupInheritanceRecord>>();
+ 		container.Register<INumberSeriesEavValueUniqueChecker, ActorNumberSeriesEavValueUniqueChecker>();
++
++		container.RegisterSingleton<CvrLookupCache>();
++		container.Register<ICvrApiClient, CvrApiClient>();
+ 	}
+ 
+ 	public override void Init(IAppContext context)

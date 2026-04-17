@@ -1,0 +1,385 @@
+diff --git a/Actors/actors-ui/actors.ui.module.ts b/Actors/actors-ui/actors.ui.module.ts
+index 02240f0..85b9f9c 100644
+--- a/Actors/actors-ui/actors.ui.module.ts
++++ b/Actors/actors-ui/actors.ui.module.ts
+@@ -107,6 +107,7 @@ import { RelatedActorTabsService } from "./actors/edit/dynamic-tabs/related-acto
+ import { ActorGroupInfoComponent } from "./groups/components/actor-group-info.component";
+ import { ActorListCustomColumnService } from "./actors/components/custom.columns/actor-list-custom-column.service";
+ import { ActorFieldCultureNameEditComponent } from "./actors/edit/editors/culture/actor-field-culture-name-edit.component";
++import { CvrLookupEditComponent } from "./actors/edit/editors/simple/actor.field.cvr-lookup.edit";
+ import { FormatGridColumnActorDirective } from "./shared/format-grid-column-actor.directive";
+ import { ActorsMetadataRecordListModule } from "./actors-metadata-records/actors-metadata-record-list.module";
+ import { ActorsSetupModule } from "./actors-setup/actors-setup.module";
+@@ -193,7 +194,8 @@ export const components: Provider[] = [
+ 	ActorInfoComponent,
+ 	ActorGroupInfoComponent,
+ 	ActorFieldCultureNameEditComponent,
+-	ActorsListDialogComponent
++	ActorsListDialogComponent,
++	CvrLookupEditComponent
+ ];
+ 
+ export const exportComponents: Provider[] = [
+diff --git a/Actors/actors-ui/actors/edit/editors/simple/actor.field.cvr-lookup.edit.css b/Actors/actors-ui/actors/edit/editors/simple/actor.field.cvr-lookup.edit.css
+new file mode 100644
+index 0000000..938503e 100644
+--- /dev/null
++++ b/Actors/actors-ui/actors/edit/editors/simple/actor.field.cvr-lookup.edit.css
+@@ -0,0 +1,11 @@
++.cvr-lookup-field {
++	position: relative;
++}
++
++.cvr-loading-indicator {
++	position: absolute;
++	right: 10px;
++	top: 50%;
++	transform: translateY(-50%);
++	color: #666;
++}
+diff --git a/Actors/actors-ui/actors/edit/editors/simple/actor.field.cvr-lookup.edit.html b/Actors/actors-ui/actors/edit/editors/simple/actor.field.cvr-lookup.edit.html
+new file mode 100644
+index 0000000..7b668d7 100644
+--- /dev/null
++++ b/Actors/actors-ui/actors/edit/editors/simple/actor.field.cvr-lookup.edit.html
+@@ -0,0 +1,43 @@
++<div [formGroup]="form">
++	<cr-actor-field-simple-edit-container [control]="controlWithValidators.control"
++										  [validators]="controlWithValidators.validators"
++										  [fieldHolder]="fieldHolder">
++
++		@if (isCvrField && isCreateMode) {
++			<div class="cvr-lookup-field">
++				<input type="text"
++					   class="form-control"
++					   [formControl]="controlWithValidators.control"
++					   [(ngModel)]="model.value"
++					   (blur)="onCvrBlur()">
++				@if (isLoading) {
++					<span class="cvr-loading-indicator fa fa-spinner fa-spin"></span>
++				}
++			</div>
++		} @else if (isNameField) {
++			<div class="cvr-lookup-field">
++				<input type="text"
++					   class="form-control"
++					   [ngModel]="model.value"
++					   (ngModelChange)="onNameChanged($event)"
++					   [ngModelOptions]="{standalone: true}"
++					   cr-autocomplete
++					   [optionsGetter]="companySearchGetter"
++					   [autocompleteMinLength]="2"
++					   [autocompleteWaitMs]="300"
++					   autocompleteDisplayPropertyName="name"
++					   autocompleteOptionDescription="formattedDisplay"
++					   (autocompleteOnSelect)="onCompanySelected($event)">
++				@if (isLoading) {
++					<span class="cvr-loading-indicator fa fa-spinner fa-spin"></span>
++				}
++			</div>
++		} @else {
++			<input type="text"
++				   class="form-control"
++				   [formControl]="controlWithValidators.control"
++				   [(ngModel)]="model.value">
++		}
++
++	</cr-actor-field-simple-edit-container>
++</div>
+diff --git a/Actors/actors-ui/actors/edit/editors/simple/actor.field.cvr-lookup.edit.ts b/Actors/actors-ui/actors/edit/editors/simple/actor.field.cvr-lookup.edit.ts
+new file mode 100644
+index 0000000..d34d381 100644
+--- /dev/null
++++ b/Actors/actors-ui/actors/edit/editors/simple/actor.field.cvr-lookup.edit.ts
+@@ -0,0 +1,93 @@
++import { SimpleFieldModel } from '../../../../../core-ui/components/edit/models/simple.field';
++import { FieldHolder } from '../../../../../core-ui/eav-fields/editors/field.holder';
++import { ICvrCompanySearchResult, PredefinedFieldId } from '../../../../../actors-contracts/dtos/Actors.dtos.generated';
++import { ActorEditModel } from '../../model/actor.edit.model';
++import { SimpleEdit } from './actor.field.simple.edit';
++import { Component } from '@angular/core';
++import { UntypedFormGroup } from '@angular/forms';
++import { FormControlsFactory } from '../../../../../core-ui/components/edit/controls.factory/form.control.factory';
++import { IDataField } from '../../../../../core-contracts/dtos/Core.dtos.generated';
++import { CvrLookupService } from '../../../services/cvr-lookup.service';
++
++@Component({
++	templateUrl: './actor.field.cvr-lookup.edit.html',
++	styleUrls: ['./actor.field.cvr-lookup.edit.css'],
++	selector: 'cr-actor-field-cvr-lookup-edit',
++	standalone: false
++})
++export class CvrLookupEditComponent extends SimpleEdit {
++
++	public isCvrField: boolean;
++	public isNameField: boolean;
++	public isCreateMode: boolean;
++	public isLoading: boolean = false;
++
++	constructor(
++		public model: SimpleFieldModel<string>,
++		fieldHolder: FieldHolder<IDataField>,
++		private actorModel: ActorEditModel,
++		public form: UntypedFormGroup,
++		protected formControlsFactory: FormControlsFactory,
++		private cvrLookupService: CvrLookupService
++	) {
++		super(form, fieldHolder, formControlsFactory);
++
++		const field: any = this.fieldHolder.field;
++		const fieldId: number = field.predefinedFieldId;
++
++		this.isCvrField = fieldId === PredefinedFieldId.OrganizationalIdentifier;
++		this.isNameField = fieldId === PredefinedFieldId.OrganizationName;
++		this.isCreateMode = this.actorModel.isCreateMode;
++	}
++
++	onNameChanged(value: string): void {
++		this.model.value = value;
++		this.controlWithValidators.control.setValue(value);
++	}
++
++	companySearchGetter = async (pattern: string): Promise<any[]> => {
++		this.isLoading = true;
++		try {
++			const results = await this.cvrLookupService.searchByName(pattern);
++			return results.map(r => ({
++				...r,
++				formattedDisplay: ['CVR: ' + r.cvrNumber, r.address, r.zipCode, r.city].filter(p => !!p).join(' - ')
++			}));
++		} finally {
++			this.isLoading = false;
++		}
++	}
++
++	async onCompanySelected(event: any): Promise<void> {
++		if (!event) {
++			return;
++		}
++
++		const selected: ICvrCompanySearchResult = event;
++		if (!selected.cvrNumber) {
++			return;
++		}
++		await this.lookupAndApply(selected.cvrNumber);
++	}
++
++	async onCvrBlur(): Promise<void> {
++		const value = this.model.value;
++		if (!value || !/^\d{8}$/.test(value)) {
++			return;
++		}
++
++		await this.lookupAndApply(value);
++	}
++
++	private async lookupAndApply(cvrNumber: string): Promise<void> {
++		this.isLoading = true;
++		try {
++			const details = await this.cvrLookupService.getCompanyByCvr(cvrNumber);
++			if (details) {
++				this.cvrLookupService.applyToModel(this.actorModel, details);
++			}
++		} finally {
++			this.isLoading = false;
++		}
++	}
++}
+diff --git a/Actors/actors-ui/actors/edit/factory/predefined-field-editor.factory.ts b/Actors/actors-ui/actors/edit/factory/predefined-field-editor.factory.ts
+index 0fac27a..5ab7348 100644
+--- a/Actors/actors-ui/actors/edit/factory/predefined-field-editor.factory.ts
++++ b/Actors/actors-ui/actors/edit/factory/predefined-field-editor.factory.ts
+@@ -39,6 +39,7 @@ import { ActorFikAccountEditComponent } from "../editors/simple/actor.fik.accoun
+ import { FieldEdit } from "../../../../core-ui/eav-fields/editors/components/base.edit";
+ import { ActorPredefinedFieldExternalEditModel } from "../model/actor-predefined-field-external-edit.model";
+ import { ActorFieldCultureNameEditComponent } from '../editors/culture/actor-field-culture-name-edit.component';
++import { CvrLookupEditComponent } from '../editors/simple/actor.field.cvr-lookup.edit';
+ import { IAddressType, IIDataField } from '../../../../core-contracts/dtos/Core.dtos.generated';
+ import { ArrayExtensions } from '../../../../core-ui/util/common/array.extensions';
+ import { AddressEditComponentContext } from '../../../../core-ui/address-field/address-edit/address-edit-component.context';
+@@ -65,13 +66,20 @@ export class PredefinedFieldEditorFactory {
+ 		PredefinedFieldId.BankAccountSortCode,
+ 		PredefinedFieldId.BankAccountCurrencyCode,
+ 
+-		PredefinedFieldId.OrganizationalIdentifier,
+ 		PredefinedFieldId.OrganizationVATTaxRegistrationIdentifier,
+ 		PredefinedFieldId.OrganizationalUnitIdentifier,
+-		PredefinedFieldId.OrganizationName,
+ 		PredefinedFieldId.FiIdentifier
+ 	];
+ 
++	private static readonly fieldIdsWithCvrLookup = [
++		PredefinedFieldId.OrganizationalIdentifier,
++		PredefinedFieldId.OrganizationName
++	];
++
++	private static isFieldWithCvrLookup(fieldId: PredefinedFieldId): boolean {
++		return ArrayExtensions.contains(PredefinedFieldEditorFactory.fieldIdsWithCvrLookup, fieldId);
++	}
++
+ 	private static isFieldWithStringSettings(fieldId: PredefinedFieldId): boolean {
+ 		return ArrayExtensions.contains(PredefinedFieldEditorFactory.fieldIdsWithStringSettings, fieldId);
+ 	}
+@@ -132,6 +140,10 @@ export class PredefinedFieldEditorFactory {
+ 		fieldValue: any
+ 	}): EditorComponentTypeWithOptionalProviders {
+ 		const { field, model, fieldValue } = args;
++		if (PredefinedFieldEditorFactory.isFieldWithCvrLookup(field.predefinedFieldId)) {
++			return { componentType: CvrLookupEditComponent };
++		}
++
+ 		if (PredefinedFieldEditorFactory.isFieldWithStringSettings(field.predefinedFieldId)) {
+ 			const stringWithSettingsProviders: StaticProvider[] = [];
+ 			if (fieldValue) {
+diff --git a/Actors/actors-ui/actors/edit/model/actor.edit.model.ts b/Actors/actors-ui/actors/edit/model/actor.edit.model.ts
+index 0e7d32f..0ce3237 100644
+--- a/Actors/actors-ui/actors/edit/model/actor.edit.model.ts
++++ b/Actors/actors-ui/actors/edit/model/actor.edit.model.ts
+@@ -112,6 +112,7 @@ export class ActorEditModel extends EntityEditModelBase {
+ 	createdInfo: IModificationInfo | null;
+ 	updatedInfo: IModificationInfo | null;
+ 	actorEnabledState: ActorEnabledState | null = null;
++	isCreateMode: boolean = false;
+ 
+ 	public get isDisabled(): boolean {
+ 		return this.actorEnabledState == ActorEnabledState.Disabled;
+@@ -253,6 +254,7 @@ export class ActorEditModel extends EntityEditModelBase {
+ 		model.customerReferenceNumber = CustomerSimpleFieldModel.createCustomerField(null, PredefinedFieldId.CustomerReferenceNumber);
+ 
+ 		model.preferredCommunicationSettings = new PreferredCommunicationSettingsEditModel();
++		model.isCreateMode = true;
+ 		const identifierPatten = createArgs?.identifierPattern;
+ 		if (identifierPatten) {
+ 			let identifierField = ActorEditModel.findEavFieldBySystemName(eavFields, ActorFieldSystemNames.CustomerIdentifier)
+diff --git a/Actors/actors-ui/actors/services/cvr-lookup.service.ts b/Actors/actors-ui/actors/services/cvr-lookup.service.ts
+new file mode 100644
+index 0000000..c3158c9 100644
+--- /dev/null
++++ b/Actors/actors-ui/actors/services/cvr-lookup.service.ts
+@@ -0,0 +1,126 @@
++import { Injectable } from '@angular/core';
++import {
++	ActorAddressTypes,
++	ICvrCompanyDetails,
++	ICvrCompanySearchResult,
++	PredefinedFieldId,
++	PhoneKind
++} from '../../../actors-contracts/dtos/Actors.dtos.generated';
++import { EmailKind, GetResultCode } from '../../../core-contracts/dtos/Core.dtos.generated';
++import { ServiceCall } from '../../../core-ui/util/service.calls/service.call';
++import { AddressEditModel } from '../../../core-ui/address-field/address.edit.model';
++import { ActorEditModel } from '../edit/model/actor.edit.model';
++import { CvrLookupApiService } from '../../../actors-clients/api/Actors.clients.generated';
++import { NotificationService } from '../../../core-ui/notifications/services/notification';
++
++export class CvrLookupError extends Error {
++	constructor(message: string) {
++		super(message);
++	}
++}
++
++@Injectable({ providedIn: 'root' })
++export class CvrLookupService {
++
++	constructor(
++		private cvrLookupApi: CvrLookupApiService,
++		private notificationService: NotificationService
++	) {
++	}
++
++	async searchByName(pattern: string): Promise<ICvrCompanySearchResult[]> {
++		try {
++			return await ServiceCall.perform(
++				this.cvrLookupApi.searchCompaniesByName({ pattern, maxResults: 10 })
++			);
++		} catch (error) {
++			this.notificationService.registerError(this.getErrorMessage(error));
++			return [];
++		}
++	}
++
++	async getCompanyByCvr(cvrNumber: string): Promise<ICvrCompanyDetails | null> {
++		try {
++			const result = await ServiceCall.perform(
++				this.cvrLookupApi.getCompanyByCvr({ cvrNumber })
++			);
++			return result.resultCode === GetResultCode.Success ? result.value : null;
++		} catch (error) {
++			this.notificationService.registerError(this.getErrorMessage(error));
++			return null;
++		}
++	}
++
++	applyToModel(model: ActorEditModel, details: ICvrCompanyDetails): void {
++		if (details.cvrNumber) {
++			model.organizationalIdentifier.setValue(details.cvrNumber);
++		}
++
++		if (details.name) {
++			model.organizationalName.setValue(details.name);
++		}
++
++		if (details.vatNumber) {
++			model.organizationalVATTaxIdentifier.setValue(details.vatNumber);
++		}
++
++		if (details.addressLine1) {
++			const addressType = model.addressTypes?.find(t => t.systemName === ActorAddressTypes.Business);
++			if (addressType) {
++				const address = AddressEditModel.createNew(addressType);
++				address.addressLine1.setValue(details.addressLine1);
++
++				if (details.addressLine2) {
++					address.addressLine2.setValue(details.addressLine2);
++				}
++				if (details.zipCode) {
++					address.postalCode.setValue(details.zipCode);
++				}
++				if (details.city) {
++					address.postalDistrict.setValue(details.city);
++				}
++				if (details.country) {
++					address.country.setValue(details.country);
++				}
++
++				model.addresses.add(address);
++			}
++		}
++
++		if (details.phone) {
++			model.phones.addValue({ value: details.phone, kind: PhoneKind.Office });
++		}
++
++		if (details.email) {
++			model.emails.addValue({ value: details.email, kind: EmailKind.Primary });
++		}
++
++		if (details.companyForm) {
++			const legalField = model.eavFields?.find(f =>
++				(f.field as any)?.predefinedFieldId === PredefinedFieldId.OrganizationLegalClassificationCode
++			);
++			if (legalField) {
++				legalField.setValue(details.companyForm);
++			}
++		}
++
++		if (details.startDate) {
++			const establishedField = model.eavFields?.find(f =>
++				(f.field as any)?.predefinedFieldId === PredefinedFieldId.OrganizationEstablishedDate
++			);
++			if (establishedField) {
++				establishedField.setValue(details.startDate);
++			}
++		}
++	}
++
++	private getErrorMessage(error: any): string {
++		if (error?.status === 401) {
++			return 'CVR API authentication failed. Please check the API credentials in settings.';
++		}
++		if (error?.status === 429) {
++			return 'CVR API rate limit exceeded. Please try again later.';
++		}
++		return 'CVR lookup failed. Please try again or enter the details manually.';
++	}
++}

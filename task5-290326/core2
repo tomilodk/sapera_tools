@@ -1,0 +1,25 @@
+diff --git a/Core/core-ui/components/edit/autocomplete/autocomplete.ts b/Core/core-ui/components/edit/autocomplete/autocomplete.ts
+index 46dea86..2a8b84e 100644
+--- a/Core/core-ui/components/edit/autocomplete/autocomplete.ts
++++ b/Core/core-ui/components/edit/autocomplete/autocomplete.ts
+@@ -153,11 +153,6 @@ export class AutocompleteDirective implements OnInit, OnDestroy {
+ 		this.autocompleteMinLength = this.autocompleteMinLength || 1;
+ 		this.autocompleteWaitMs = this.autocompleteWaitMs || 0;
+ 
+-		if (this.ngModel && this.ngModel.valueChanges)
+-			this.subscriptionManager.append(this.ngModel.valueChanges.subscribe(() => this.stopInputChangeProcessing()));
+-		if (this.formControl && this.formControl.valueChanges)
+-			this.subscriptionManager.append(this.formControl.valueChanges.subscribe(() => this.stopInputChangeProcessing()));
+-
+ 		this.subscriptionManager.appendRange([
+ 			this.infrastructureService.contentScrolled.subscribe(() => this.updatePopupPosition()),
+ 			this.infrastructureService.documentClicked$.subscribe(e => this.onDocumentClick(e)),
+@@ -323,6 +318,8 @@ export class AutocompleteDirective implements OnInit, OnDestroy {
+ 	}
+ 
+ 	public changeModel(value: any) {
++		this.stopInputChangeProcessing();
++
+ 		let valueStr: string;
+ 		if (typeof value === 'object' && this.autocompleteDisplayPropertyName) {
+ 			valueStr = value[this.autocompleteDisplayPropertyName];

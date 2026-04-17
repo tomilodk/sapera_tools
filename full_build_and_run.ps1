@@ -7,11 +7,51 @@ if (-not (Test-Path (Join-Path $root "init.cmd"))) {
     exit 1
 }
 
-$runInit    = Read-Host "Run init.cmd? (y/n)"
-$runBuild   = Read-Host "Build solution? (y/n)"
+$clearDbs    = Read-Host "Clear ALL databases (drop_all_dbs.cmd)? (y/n)"
+$runInit     = Read-Host "Run init.cmd? (y/n)"
+$runBuild    = Read-Host "Build solution? (y/n)"
 $runBundles  = Read-Host "Run build_cli_bundles.cmd? (y/n)"
 $runServices = Read-Host "Run services? (y/n)"
-$seedDb      = Read-Host "Seed the database? (y/n)"
+
+$frontendApp = "financial app"
+if ($runServices -eq "y") {
+    # Discover available frontend apps from service Web directories
+    $availableApps = @()
+    $serviceAppMap = @{}
+    $serviceDirs = Get-ChildItem -Path $root -Directory | Where-Object {
+        Test-Path (Join-Path $_.FullName "Web")
+    }
+    foreach ($svcDir in $serviceDirs) {
+        $webPath = Join-Path $svcDir.FullName "Web"
+        $appDirs = Get-ChildItem -Path $webPath -Directory -Filter "app*" -ErrorAction SilentlyContinue
+        foreach ($appDir in $appDirs) {
+            $label = "$($svcDir.Name) $($appDir.Name)"
+            $availableApps += $label
+        }
+    }
+
+    if ($availableApps.Count -gt 0) {
+        Write-Host "`nAvailable frontend apps:" -ForegroundColor Cyan
+        for ($i = 0; $i -lt $availableApps.Count; $i++) {
+            Write-Host "  [$($i + 1)] $($availableApps[$i])" -ForegroundColor White
+        }
+        Write-Host "  [Enter] Default (financial app)" -ForegroundColor DarkGray
+        $appChoice = Read-Host "Pick a frontend app to launch"
+        if ($appChoice -match '^\d+$') {
+            $idx = [int]$appChoice - 1
+            if ($idx -ge 0 -and $idx -lt $availableApps.Count) {
+                $frontendApp = $availableApps[$idx]
+                Write-Host "Selected: $frontendApp" -ForegroundColor Green
+            } else {
+                Write-Host "Invalid choice, using default: $frontendApp" -ForegroundColor Yellow
+            }
+        } else {
+            Write-Host "Using default: $frontendApp" -ForegroundColor DarkGray
+        }
+    }
+}
+
+$seedDb = Read-Host "Seed the database? (y/n)"
 
 function Run-Step {
     param([string]$Label, [string]$Command, [string]$WorkDir = $root)
@@ -75,6 +115,13 @@ function Wait-ForGateway {
 
 Push-Location $root
 try {
+    # 0) Clear all databases
+    if ($clearDbs -eq "y") {
+        Run-Step "drop_all_dbs.cmd" "drop_all_dbs.cmd"
+    } else {
+        Write-Host "`n>>> Skipping drop_all_dbs.cmd <<<" -ForegroundColor Yellow
+    }
+
     # 1) init.cmd
     if ($runInit -eq "y") {
         Run-Step "init.cmd" "init.cmd"
@@ -104,8 +151,8 @@ try {
         Write-Host "`n>>> run.cmd POS (launching terminals) <<<" -ForegroundColor Green
         Start-Process cmd -ArgumentList "/c", "run.cmd POS" -WorkingDirectory $root
 
-        Write-Host "`n>>> reverse_proxies_and_serve financial app (launching) <<<" -ForegroundColor Green
-        Start-Process cmd -ArgumentList "/c", "reverse_proxies_and_serve.cmd financial app" -WorkingDirectory $root
+        Write-Host "`n>>> reverse_proxies_and_serve $frontendApp (launching) <<<" -ForegroundColor Green
+        Start-Process cmd -ArgumentList "/c", "reverse_proxies_and_serve.cmd $frontendApp" -WorkingDirectory $root
     } else {
         Write-Host "`n>>> Skipping services <<<" -ForegroundColor Yellow
     }

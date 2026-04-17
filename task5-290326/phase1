@@ -1,0 +1,456 @@
+diff --git a/Actors/Domain/CvrLookup/Cache/CvrLookupCache.cs b/Actors/Domain/CvrLookup/Cache/CvrLookupCache.cs
+new file mode 100644
+index 0000000..c208cff 100644
+--- /dev/null
++++ b/Actors/Domain/CvrLookup/Cache/CvrLookupCache.cs
+@@ -0,0 +1,90 @@
++#nullable enable
++using System;
++using System.Collections.Concurrent;
++using System.Collections.Generic;
++using Crs.Actors.Domain.CvrLookup.Models;
++using Crs.Core.Contract.Api.System.Tenant;
++using Crs.Core.DateAndTime;
++
++namespace Crs.Actors.Domain.CvrLookup.Cache;
++
++public class CvrLookupCache
++{
++	private readonly ITimeService _timeService;
++
++	private readonly ConcurrentDictionary<TenantDescriptor, ConcurrentDictionary<string, CvrCacheEntry<CvrCompanyDetails>>> _companyCache = new();
++	private readonly ConcurrentDictionary<TenantDescriptor, ConcurrentDictionary<string, CvrCacheEntry<IReadOnlyList<CvrCompanySearchResult>>>> _searchCache = new();
++
++	public TimeSpan ExpirationPeriod = TimeSpan.FromDays(7);
++
++	public CvrLookupCache(ITimeService timeService)
++	{
++		_timeService = timeService;
++	}
++
++	public bool TryGetCompany(TenantDescriptor tenant, string cvrNumber, out CvrCompanyDetails? company)
++	{
++		if (_companyCache.TryGetValue(tenant, out var tenantCache)
++			&& tenantCache.TryGetValue(cvrNumber, out var entry))
++		{
++			var now = _timeService.GetNow();
++			if (entry.Expiration > now)
++			{
++				company = entry.Value;
++				return true;
++			}
++
++			tenantCache.TryRemove(cvrNumber, out _);
++		}
++
++		company = null;
++		return false;
++	}
++
++	public void SetCompany(TenantDescriptor tenant, string cvrNumber, CvrCompanyDetails company)
++	{
++		var tenantCache = _companyCache.GetOrAdd(tenant, new ConcurrentDictionary<string, CvrCacheEntry<CvrCompanyDetails>>());
++
++		var entry = new CvrCacheEntry<CvrCompanyDetails>(company, _timeService.GetNow().Add(ExpirationPeriod));
++		tenantCache.AddOrUpdate(cvrNumber, entry, (_, _) => entry);
++	}
++
++	public bool TryGetSearchResults(TenantDescriptor tenant, string searchKey, out IReadOnlyList<CvrCompanySearchResult>? results)
++	{
++		if (_searchCache.TryGetValue(tenant, out var tenantCache)
++			&& tenantCache.TryGetValue(searchKey, out var entry))
++		{
++			var now = _timeService.GetNow();
++			if (entry.Expiration > now)
++			{
++				results = entry.Value;
++				return true;
++			}
++
++			tenantCache.TryRemove(searchKey, out _);
++		}
++
++		results = null;
++		return false;
++	}
++
++	public void SetSearchResults(TenantDescriptor tenant, string searchKey, IReadOnlyList<CvrCompanySearchResult> results)
++	{
++		var tenantCache = _searchCache.GetOrAdd(tenant, new ConcurrentDictionary<string, CvrCacheEntry<IReadOnlyList<CvrCompanySearchResult>>>());
++
++		var entry = new CvrCacheEntry<IReadOnlyList<CvrCompanySearchResult>>(results, _timeService.GetNow().Add(ExpirationPeriod));
++		tenantCache.AddOrUpdate(searchKey, entry, (_, _) => entry);
++	}
++
++	private class CvrCacheEntry<T>
++	{
++		public T Value { get; }
++		public DateTimeOffset Expiration { get; }
++
++		public CvrCacheEntry(T value, DateTimeOffset expiration)
++		{
++			Value = value;
++			Expiration = expiration;
++		}
++	}
++}
+diff --git a/Actors/Domain/CvrLookup/Client/CvrApiClient.cs b/Actors/Domain/CvrLookup/Client/CvrApiClient.cs
+new file mode 100644
+index 0000000..f052e8b 100644
+--- /dev/null
++++ b/Actors/Domain/CvrLookup/Client/CvrApiClient.cs
+@@ -0,0 +1,274 @@
++#nullable enable
++using System;
++using System.Collections.Generic;
++using System.Linq;
++using System.Net;
++using System.Net.Http;
++using System.Text.Json;
++using System.Threading;
++using System.Threading.Tasks;
++using Crs.Actors.Domain.CvrLookup.Cache;
++using Crs.Actors.Domain.CvrLookup.Models;
++using Crs.Actors.Domain.CvrLookup.Settings;
++using Crs.ApplicationBuilder.Client.Cache;
++using Crs.Core.Authentication;
++using Crs.Core.Contract.Exceptions;
++using Crs.Core.Contract.Logging;
++using Crs.Core.Contract.WebClient.Http;
++
++namespace Crs.Actors.Domain.CvrLookup.Client;
++
++public class CvrApiClient : ICvrApiClient
++{
++	private const string BaseUrl = "https://cvrapi.dk/api";
++	private const string UserAgent = "Sapera-CvrLookup";
++	private const int RequestTimeoutInMs = 10000;
++
++	private readonly IHttpClientFacade _httpClientFacade;
++	private readonly ILog<CvrApiClient> _log;
++	private readonly CvrLookupCache _cache;
++	private readonly ICurrentUserContext _currentUserContext;
++	private readonly ISettingsCache _settingsCache;
++
++	public CvrApiClient(
++		IHttpClientFacade httpClientFacade,
++		ILog<CvrApiClient> log,
++		CvrLookupCache cache,
++		ICurrentUserContext currentUserContext,
++		ISettingsCache settingsCache)
++	{
++		_httpClientFacade = httpClientFacade;
++		_log = log;
++		_cache = cache;
++		_currentUserContext = currentUserContext;
++		_settingsCache = settingsCache;
++	}
++
++	public async Task<IReadOnlyList<CvrCompanySearchResult>> SearchByNameAsync(string name, int maxResults)
++	{
++		var tenant = _currentUserContext.TenantDescriptor;
++		var cacheKey = $"search:{name.ToLowerInvariant()}";
++
++		if (_cache.TryGetSearchResults(tenant, cacheKey, out var cachedResults))
++			return cachedResults!;
++
++		var username = _settingsCache.GetStringSettingValue(CvrApiSettingsConstants.CategoryName, CvrApiSettingsConstants.ApiUsername);
++		if (string.IsNullOrEmpty(username))
++		{
++			_log.Warn("CVR API username is not configured");
++			return Array.Empty<CvrCompanySearchResult>();
++		}
++
++		try
++		{
++			var encodedName = Uri.EscapeDataString(name);
++			var url = $"{BaseUrl}?search={encodedName}&country=dk";
++
++			using var request = new HttpRequestMessage(HttpMethod.Get, url);
++			request.Headers.UserAgent.ParseAdd($"{UserAgent} ({username})");
++
++#pragma warning disable IDISP001
++			var httpClient = _httpClientFacade.GetHttpClient();
++#pragma warning restore IDISP001
++			using var tokenSource = new CancellationTokenSource(RequestTimeoutInMs);
++			using var response = await httpClient.SendAsync(request, tokenSource.Token);
++
++			if (response.StatusCode == HttpStatusCode.NotFound)
++				return Array.Empty<CvrCompanySearchResult>();
++
++			if (response.StatusCode == HttpStatusCode.Unauthorized)
++			{
++				_log.Error("CVR API authentication failed - check API credentials");
++				return Array.Empty<CvrCompanySearchResult>();
++			}
++
++			if ((int)response.StatusCode == 429)
++			{
++				_log.Error("CVR API rate limit exceeded");
++				return Array.Empty<CvrCompanySearchResult>();
++			}
++
++			response.EnsureSuccessStatusCode();
++
++			var content = await response.Content.ReadAsStringAsync();
++			var results = ParseSearchResults(content, maxResults);
++
++			_cache.SetSearchResults(tenant, cacheKey, results);
++			return results;
++		}
++		catch (TaskCanceledException)
++		{
++			_log.Error("CVR API request timed out for name search");
++			return Array.Empty<CvrCompanySearchResult>();
++		}
++		catch (HttpRequestException ex)
++		{
++			_log.Error($"CVR API request failed: {ex.ToExceptionTranslatorString()}");
++			return Array.Empty<CvrCompanySearchResult>();
++		}
++	}
++
++	public async Task<CvrCompanyDetails?> GetByCvrNumberAsync(string cvrNumber)
++	{
++		var tenant = _currentUserContext.TenantDescriptor;
++
++		if (_cache.TryGetCompany(tenant, cvrNumber, out var cachedCompany))
++			return cachedCompany!;
++
++		var username = _settingsCache.GetStringSettingValue(CvrApiSettingsConstants.CategoryName, CvrApiSettingsConstants.ApiUsername);
++		if (string.IsNullOrEmpty(username))
++		{
++			_log.Warn("CVR API username is not configured");
++			return null;
++		}
++
++		try
++		{
++			var url = $"{BaseUrl}?search={cvrNumber}&country=dk";
++
++			using var request = new HttpRequestMessage(HttpMethod.Get, url);
++			request.Headers.UserAgent.ParseAdd($"{UserAgent} ({username})");
++
++#pragma warning disable IDISP001
++			var httpClient = _httpClientFacade.GetHttpClient();
++#pragma warning restore IDISP001
++			using var tokenSource = new CancellationTokenSource(RequestTimeoutInMs);
++			using var response = await httpClient.SendAsync(request, tokenSource.Token);
++
++			if (response.StatusCode == HttpStatusCode.NotFound)
++				return null;
++
++			if (response.StatusCode == HttpStatusCode.Unauthorized)
++			{
++				_log.Error("CVR API authentication failed - check API credentials");
++				return null;
++			}
++
++			if ((int)response.StatusCode == 429)
++			{
++				_log.Error("CVR API rate limit exceeded");
++				return null;
++			}
++
++			response.EnsureSuccessStatusCode();
++
++			var content = await response.Content.ReadAsStringAsync();
++			var company = ParseCompanyDetails(content);
++
++			if (company != null)
++				_cache.SetCompany(tenant, cvrNumber, company);
++
++			return company;
++		}
++		catch (TaskCanceledException)
++		{
++			_log.Error("CVR API request timed out for CVR lookup");
++			return null;
++		}
++		catch (HttpRequestException ex)
++		{
++			_log.Error($"CVR API request failed: {ex.ToExceptionTranslatorString()}");
++			return null;
++		}
++	}
++
++	private static IReadOnlyList<CvrCompanySearchResult> ParseSearchResults(string json, int maxResults)
++	{
++		using var document = JsonDocument.Parse(json);
++		var root = document.RootElement;
++
++		if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("vat", out _))
++		{
++			var result = new CvrCompanySearchResult
++			{
++				CvrNumber = GetStringProperty(root, "vat"),
++				Name = GetStringProperty(root, "name"),
++				Address = GetStringProperty(root, "address"),
++				City = GetStringProperty(root, "city"),
++				ZipCode = GetStringProperty(root, "zipcode")
++			};
++			return new[] { result };
++		}
++
++		if (root.ValueKind == JsonValueKind.Array)
++		{
++#pragma warning disable IDISP004
++			return root.EnumerateArray()
++#pragma warning restore IDISP004
++				.Take(maxResults)
++				.Select(element => new CvrCompanySearchResult
++				{
++					CvrNumber = GetStringProperty(element, "vat"),
++					Name = GetStringProperty(element, "name"),
++					Address = GetStringProperty(element, "address"),
++					City = GetStringProperty(element, "city"),
++					ZipCode = GetStringProperty(element, "zipcode")
++				})
++				.ToList();
++		}
++
++		return Array.Empty<CvrCompanySearchResult>();
++	}
++
++	private static CvrCompanyDetails? ParseCompanyDetails(string json)
++	{
++		using var document = JsonDocument.Parse(json);
++		var root = document.RootElement;
++
++		if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("vat", out _))
++			return null;
++
++		return new CvrCompanyDetails
++		{
++			CvrNumber = GetStringProperty(root, "vat"),
++			Name = GetStringProperty(root, "name"),
++			VatNumber = GetStringProperty(root, "vat"),
++			AddressLine1 = GetStringProperty(root, "address"),
++			ZipCode = GetStringProperty(root, "zipcode"),
++			City = GetStringProperty(root, "city"),
++			Country = "DK",
++			Phone = GetStringProperty(root, "phone"),
++			Email = GetStringProperty(root, "email"),
++			CompanyForm = GetStringProperty(root, "companydesc"),
++			StartDate = ParseDate(root, "startdate"),
++			EndDate = ParseDate(root, "enddate"),
++			EmployeeCount = ParseEmployeeCount(root)
++		};
++	}
++
++	private static string? GetStringProperty(JsonElement element, string propertyName)
++	{
++		if (!element.TryGetProperty(propertyName, out var value))
++			return null;
++
++		return value.ValueKind switch
++		{
++			JsonValueKind.String => value.GetString(),
++			JsonValueKind.Number => value.GetRawText(),
++			_ => null
++		};
++	}
++
++	private static DateTimeOffset? ParseDate(JsonElement element, string propertyName)
++	{
++		var value = GetStringProperty(element, propertyName);
++		if (string.IsNullOrEmpty(value))
++			return null;
++
++		return DateTimeOffset.TryParse(value, out var date) ? date : null;
++	}
++
++	private static int? ParseEmployeeCount(JsonElement element)
++	{
++		if (!element.TryGetProperty("employees", out var value))
++			return null;
++
++		if (value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var count))
++			return count;
++
++		if (value.ValueKind == JsonValueKind.String && int.TryParse(value.GetString(), out var parsedCount))
++			return parsedCount;
++
++		return null;
++	}
++}
+diff --git a/Actors/Domain/CvrLookup/Client/ICvrApiClient.cs b/Actors/Domain/CvrLookup/Client/ICvrApiClient.cs
+new file mode 100644
+index 0000000..d006728 100644
+--- /dev/null
++++ b/Actors/Domain/CvrLookup/Client/ICvrApiClient.cs
+@@ -0,0 +1,12 @@
++#nullable enable
++using System.Collections.Generic;
++using System.Threading.Tasks;
++using Crs.Actors.Domain.CvrLookup.Models;
++
++namespace Crs.Actors.Domain.CvrLookup.Client;
++
++public interface ICvrApiClient
++{
++	Task<IReadOnlyList<CvrCompanySearchResult>> SearchByNameAsync(string name, int maxResults);
++	Task<CvrCompanyDetails?> GetByCvrNumberAsync(string cvrNumber);
++}
+diff --git a/Actors/Domain/CvrLookup/Models/CvrCompanyDetails.cs b/Actors/Domain/CvrLookup/Models/CvrCompanyDetails.cs
+new file mode 100644
+index 0000000..e1b03d5 100644
+--- /dev/null
++++ b/Actors/Domain/CvrLookup/Models/CvrCompanyDetails.cs
+@@ -0,0 +1,22 @@
++#nullable enable
++using System;
++
++namespace Crs.Actors.Domain.CvrLookup.Models;
++
++public class CvrCompanyDetails
++{
++	public string? CvrNumber { get; set; }
++	public string? Name { get; set; }
++	public string? VatNumber { get; set; }
++	public string? AddressLine1 { get; set; }
++	public string? AddressLine2 { get; set; }
++	public string? ZipCode { get; set; }
++	public string? City { get; set; }
++	public string? Country { get; set; }
++	public string? Phone { get; set; }
++	public string? Email { get; set; }
++	public string? CompanyForm { get; set; }
++	public DateTimeOffset? StartDate { get; set; }
++	public DateTimeOffset? EndDate { get; set; }
++	public int? EmployeeCount { get; set; }
++}
+diff --git a/Actors/Domain/CvrLookup/Models/CvrCompanySearchResult.cs b/Actors/Domain/CvrLookup/Models/CvrCompanySearchResult.cs
+new file mode 100644
+index 0000000..e6db3dd 100644
+--- /dev/null
++++ b/Actors/Domain/CvrLookup/Models/CvrCompanySearchResult.cs
+@@ -0,0 +1,11 @@
++#nullable enable
++namespace Crs.Actors.Domain.CvrLookup.Models;
++
++public class CvrCompanySearchResult
++{
++	public string? CvrNumber { get; set; }
++	public string? Name { get; set; }
++	public string? Address { get; set; }
++	public string? City { get; set; }
++	public string? ZipCode { get; set; }
++}
+diff --git a/Actors/Domain/CvrLookup/Settings/CvrApiSettingsConstants.cs b/Actors/Domain/CvrLookup/Settings/CvrApiSettingsConstants.cs
+new file mode 100644
+index 0000000..39bc179 100644
+--- /dev/null
++++ b/Actors/Domain/CvrLookup/Settings/CvrApiSettingsConstants.cs
+@@ -0,0 +1,11 @@
++#nullable enable
++namespace Crs.Actors.Domain.CvrLookup.Settings;
++
++public static class CvrApiSettingsConstants
++{
++	public const string CategoryName = "CvrApi";
++	public const string ApiUsername = "CvrApi.ApiUsername";
++	public const string CacheExpirationDays = "CvrApi.CacheExpirationDays";
++
++	public const int DefaultCacheExpirationDays = 7;
++}

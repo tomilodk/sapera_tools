@@ -1,0 +1,142 @@
+diff --git a/Financial/Domain/Metadata/AppBuilder/AppBuilderMetadataFactory.cs b/Financial/Domain/Metadata/AppBuilder/AppBuilderMetadataFactory.cs
+index 8835894..f9c92de 100644
+--- a/Financial/Domain/Metadata/AppBuilder/AppBuilderMetadataFactory.cs
++++ b/Financial/Domain/Metadata/AppBuilder/AppBuilderMetadataFactory.cs
+@@ -1440,6 +1440,19 @@ static class AppBuilderMetadataFactory
+ 			BoolValue = true
+ 		});
+ 
++		packageBody.SettingsValues.Add(new SettingValueEntity
++		{
++			Type = new SettingValueType
++			{
++				Category = category,
++				SystemName = SalesOrderSettingSystemNames.SupportSignatureFeature,
++				DisplayName = "Support signature feature",
++				ValueKind = SettingValueKind.Bool,
++				CanBeChangedByAdminOnly = true
++			},
++			BoolValue = true
++		});
++
+ 		FillSignatureInvitationSettings(packageBody, category);
+ 	}
+ 
+diff --git a/Financial/Domain/SalesOrders/SalesOrderSettingSystemNames.cs b/Financial/Domain/SalesOrders/SalesOrderSettingSystemNames.cs
+index eede87e..47f9962 100644
+--- a/Financial/Domain/SalesOrders/SalesOrderSettingSystemNames.cs
++++ b/Financial/Domain/SalesOrders/SalesOrderSettingSystemNames.cs
+@@ -33,4 +33,5 @@ public static class SalesOrderSettingSystemNames
+ 	public static readonly string AskAboutOperatorAtInvoicing = "AskAboutOperatorAtInvoicing";
+ 	public static readonly string SupportInvoicing = "SupportInvoicing";
+ 	public static readonly string ReserveStockInCollectOu = "ReserveStockInCollectOu";
++	public static readonly string SupportSignatureFeature = "SalesOrderSupportSignatureFeatureSetting";
+ }
+\ No newline at end of file
+diff --git a/Financial/financial-ui/sales-order/sales-order-edit/sales-order-edit.component.html b/Financial/financial-ui/sales-order/sales-order-edit/sales-order-edit.component.html
+index 501d4f7..99e61b4 100644
+--- a/Financial/financial-ui/sales-order/sales-order-edit/sales-order-edit.component.html
++++ b/Financial/financial-ui/sales-order/sales-order-edit/sales-order-edit.component.html
+@@ -83,16 +83,6 @@
+ 							[buttonTooltip]="resources.discard_order_tooltip"
+ 							(perform)="discardOrder()"
+ 							[hotkeys]="hotkeys.discard"></cr-tool-button>
+-			<cr-tool-button *ngIf="canShowRelatedDispatches"
+-							[caption]="resources.show_dispatches"
+-							[glyphName]="'glyphicon-list'"
+-							(perform)="openRelatedDispatches()">
+-			</cr-tool-button>
+-			<cr-tool-button *ngIf="canShowRelatedInvoices"
+-							[caption]="resources.show_invoices"
+-							[glyphName]="'glyphicon-list'"
+-							(perform)="openRelatedInvoices()">
+-			</cr-tool-button>
+ 			<cr-tool-button *ngIf="canMarkCompleted"
+ 							[caption]="resources.mark_completed"
+ 							[buttonTooltip]="resources.mark_completed_tooltip"
+@@ -150,11 +140,6 @@
+ 							[enabled]="canPrintShipmentLabel"
+ 							(perform)="printShipmentLabel()">
+ 			</cr-tool-button>
+-			<cr-tool-button [caption]="resources.create_shipment"
+-							[glyphName]="'glyphicon-road'"
+-							[enabled]="canCreateShipping()"
+-							(perform)="createShipping()">
+-			</cr-tool-button>
+ 			<cr-tool-button *ngIf="canSendPaymentLink()"
+ 							[enabled]="isEPayEnabled()"
+ 							[caption]="resources.sales_order_send_payment_link"
+@@ -176,11 +161,6 @@
+ 							[glyphName]="'fa-truck'"
+ 							(perform)="createPurchaseOrder()">
+ 			</cr-tool-button>
+-			<cr-tool-button *ngIf="canRestock"
+-							[caption]="resources.purchase_orders"
+-							[glyphName]="'glyphicon-list'"
+-							(perform)="openRelatedPurchaseOrders()">
+-			</cr-tool-button>
+ 
+ 			<cr-tool-button *ngIf="pendingTimeTracker.canStartTracking()"
+ 							[caption]="resources.start_time_tracking"
+diff --git a/Financial/financial-ui/sales-order/sales-order-edit/sales-order-edit.component.ts b/Financial/financial-ui/sales-order/sales-order-edit/sales-order-edit.component.ts
+index 5d2bd61..e40d501 100644
+--- a/Financial/financial-ui/sales-order/sales-order-edit/sales-order-edit.component.ts
++++ b/Financial/financial-ui/sales-order/sales-order-edit/sales-order-edit.component.ts
+@@ -354,6 +354,22 @@ export class SalesOrderEditComponent extends SaleFinancialEditAdvancedComponent<
+ 
+ 	private initMoreMenuItems() {
+ 		this.moreMenuItems = [
++			MenuItemModel.newWithVisibility(
++				() => this.resources.show_dispatches,
++				() => this.openRelatedDispatches(),
++				() => this.canShowRelatedDispatches),
++			MenuItemModel.newWithVisibility(
++				() => this.resources.show_invoices,
++				() => this.openRelatedInvoices(),
++				() => this.canShowRelatedInvoices),
++			MenuItemModel.newWithVisibility(
++				() => this.resources.purchase_orders,
++				() => this.openRelatedPurchaseOrders(),
++				() => this.canRestock),
++			MenuItemModel.newWithVisibility(
++				() => this.resources.create_shipment,
++				() => this.createShipping(),
++				() => this.canCreateShipping()),
+ 			MenuItemModel.newWithVisibility(
+ 				() => this.resources.signature_send_link,
+ 				() => this.sendSignatureRequest(),
+@@ -898,7 +914,9 @@ export class SalesOrderEditComponent extends SaleFinancialEditAdvancedComponent<
+ 	}
+ 
+ 	canSendSignatureRequest(): boolean {
+-		return !this.model.isNew && this.model.isInProgress;
++		return !this.model.isNew
++			&& this.model.isInProgress
++			&& this.salesOrderSettingsHolder.supportSignatureFeature;
+ 	}
+ 
+ 	async sendSignatureRequest(): Promise<void> {
+diff --git a/Financial/financial-ui/sales-order/services/sales-order-settings.service.ts b/Financial/financial-ui/sales-order/services/sales-order-settings.service.ts
+index 92096b0..50f8ff9 100644
+--- a/Financial/financial-ui/sales-order/services/sales-order-settings.service.ts
++++ b/Financial/financial-ui/sales-order/services/sales-order-settings.service.ts
+@@ -36,7 +36,8 @@ export class SalesOrderSettingsHolder extends SettingsHolder {
+ 			SalesOrderSettingSystemNames.IncludeProductInstanceRelatedReportsOnExport,
+ 			SalesOrderSettingSystemNames.AskAboutOperatorAtInvoicing,
+ 			SalesOrderSettingSystemNames.SupportInvoicing,
+-			SalesOrderSettingSystemNames.ForceOperatorSelectionAtCreation
++			SalesOrderSettingSystemNames.ForceOperatorSelectionAtCreation,
++			SalesOrderSettingSystemNames.SupportSignatureFeature
+ 		];
+ 	}
+ 
+@@ -129,4 +130,8 @@ export class SalesOrderSettingsHolder extends SettingsHolder {
+ 	public get supportInvoicing(): boolean {
+ 		return this.getBooleanSetting(SalesOrderSettingSystemNames.SupportInvoicing, true);
+ 	}
++
++	public get supportSignatureFeature(): boolean {
++		return this.getBooleanSetting(SalesOrderSettingSystemNames.SupportSignatureFeature, true);
++	}
+ }
+\ No newline at end of file

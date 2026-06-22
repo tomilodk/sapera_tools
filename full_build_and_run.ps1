@@ -183,7 +183,11 @@ try {
 
     # 7) DMR inventory seed data
     if ($seedDmrData -eq "y") {
-        # Ensure services are online
+        # 7a) Seed DMR vehicle data directly into CrsDmr database
+        $dmrSeedSql = Join-Path $root "Tests\ApiTests\DmrSeedData\seed-dmr-vehicles.sql"
+        Run-Step-Logged "DMR vehicle data (SQL into CrsDmr)" "sqlcmd -S `"(local)`" -E -i `"$dmrSeedSql`""
+
+        # 7b) Seed Inventory product template + sample via API tests
         if ($seedDb -ne "y") {
             Wait-ForGateway
             $buildDir    = Join-Path $root "Build"

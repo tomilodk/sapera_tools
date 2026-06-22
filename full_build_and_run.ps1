@@ -51,7 +51,8 @@ if ($runServices -eq "y") {
     }
 }
 
-$seedDb = Read-Host "Seed the database? (y/n)"
+$seedDb      = Read-Host "Seed the database? (y/n)"
+$seedDmrData = Read-Host "Seed DMR inventory data (Car template + sample)? (y/n)"
 
 function Run-Step {
     param([string]$Label, [string]$Command, [string]$WorkDir = $root)
@@ -178,6 +179,21 @@ try {
         # 6d) "Financial" API tests (VS Code debug launch equivalent)
         $financialDir = Join-Path $apiTestsDir "Financial"
         Run-Step-Logged "Financial API tests" "node --preserve-symlinks `"$jasmine`"" $financialDir
+    }
+
+    # 7) DMR inventory seed data
+    if ($seedDmrData -eq "y") {
+        # Ensure services are online
+        if ($seedDb -ne "y") {
+            Wait-ForGateway
+            $buildDir    = Join-Path $root "Build"
+            Run-Step "Init and build API tests" "node -e `"require('./lib_api_tests.js').initAndBuildApiTests()`"" $buildDir
+        }
+
+        $apiTestsDir = Join-Path $root "Tests\ApiTests"
+        $jasmine     = Join-Path $apiTestsDir "node_modules\jasmine\bin\jasmine"
+        $dmrSeedDir  = Join-Path $apiTestsDir "DmrSeedData"
+        Run-Step-Logged "DMR seed data (Car template + sample)" "node --preserve-symlinks `"$jasmine`"" $dmrSeedDir
     }
 }
 finally {

@@ -183,9 +183,17 @@ try {
 
     # 7) DMR inventory seed data
     if ($seedDmrData -eq "y") {
-        # 7a) Seed DMR vehicle data directly into CrsDmr database
+        # 7a) Seed DMR vehicle data — resolve branch-specific DB name (Crs#<branch>#Dmr)
         $dmrSeedSql = Join-Path $root "Tests\ApiTests\DmrSeedData\seed-dmr-vehicles.sql"
-        Run-Step-Logged "DMR vehicle data (SQL into CrsDmr)" "sqlcmd -S `"(local)`" -E -i `"$dmrSeedSql`""
+        $dbFile = Get-ChildItem -Path $root -Filter ".db.*" -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($dbFile) {
+            $branchDbPart = $dbFile.Name.Substring(4)
+        } else {
+            $branchDbPart = (git -C $root rev-parse --abbrev-ref HEAD) -replace '\W', '_'
+        }
+        $dmrDbName = "Crs#${branchDbPart}#Dmr"
+        Write-Host "  DMR database: $dmrDbName" -ForegroundColor DarkGray
+        Run-Step-Logged "DMR vehicle data (SQL into $dmrDbName)" "sqlcmd -S `"(local)`" -E -d `"$dmrDbName`" -i `"$dmrSeedSql`""
 
         # 7b) Seed Inventory product template + sample via API tests
         if ($seedDb -ne "y") {

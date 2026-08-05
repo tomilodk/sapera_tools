@@ -9,6 +9,7 @@ if (-not (Test-Path (Join-Path $root "init.cmd"))) {
 
 $clearDbs    = Read-Host "Clear ALL databases (drop_all_dbs.cmd)? (y/n)"
 $runInit     = Read-Host "Run init.cmd? (y/n)"
+$mergeCreds  = Read-Host "Merge DMR FTP creds from app.merge.config into Dmr\Web\app.config? (y/n)"
 $runBuild    = Read-Host "Build solution? (y/n)"
 $runBundles  = Read-Host "Run build_cli_bundles.cmd? (y/n)"
 $runServices = Read-Host "Run services? (y/n)"
@@ -95,6 +96,29 @@ function Run-Step-Logged {
     Write-Host "Completed: $Label ($([math]::Round($sw.Elapsed.TotalSeconds, 1))s)" -ForegroundColor DarkGreen
 }
 
+function Merge-DmrFtpCreds {
+    param([string]$MergeFile, [string]$TargetFile)
+    Write-Host "`n>>> Merging DMR FTP creds into $TargetFile <<<" -ForegroundColor Green
+    if (-not (Test-Path $MergeFile)) {
+        Write-Host "  Merge file not found: $MergeFile — skipping." -ForegroundColor Yellow
+        return
+    }
+    if (-not (Test-Path $TargetFile)) {
+        Write-Host "  Target config not found: $TargetFile — skipping." -ForegroundColor Red
+        return
+    }
+    [xml]$merge = Get-Content -LiteralPath $MergeFile
+    $content = Get-Content -LiteralPath $TargetFile -Raw
+    foreach ($add in $merge.SelectNodes("//KeyValueSettings/add")) {
+        $val = $add.value
+        $pattern = "(<add key=""$([regex]::Escape($add.key))"" value="")[^""]*("")"
+        $content = [regex]::Replace($content, $pattern, { param($m) $m.Groups[1].Value + $val + $m.Groups[2].Value })
+        Write-Host "  Merged key: $($add.key)" -ForegroundColor DarkGreen
+    }
+    Set-Content -LiteralPath $TargetFile -Value $content -NoNewline -Encoding UTF8
+    Write-Host "  Saved. NOTE: this is a git-tracked file — do NOT stage/commit it." -ForegroundColor Yellow
+}
+
 function Wait-ForGateway {
     param([string]$Url = "http://localhost:9000/gateway/app/", [int]$TimeoutSeconds = 120, [int]$IntervalSeconds = 3)
     Write-Host "`n>>> Waiting for services to come online ($Url) <<<" -ForegroundColor Green
@@ -114,6 +138,46 @@ function Wait-ForGateway {
     Write-Host "WARNING: Gateway did not respond within $TimeoutSeconds seconds. Continuing anyway..." -ForegroundColor Red
 }
 
+function Clear-BinObj {
+    param([string]$BasePath)
+    Write-Host "`n>>> Pre-clearing bin/obj folders (avoids init.cmd EPERM lock failures) <<<" -ForegroundColor Green
+
+    # init.cmd's Node deletion does a hard unlinkSync that throws EPERM the moment any
+    # output DLL is locked (typically the Avalonia SyncTool app holding SyncToolUI.Avalonia\bin).
+    # Close the known lock-holders first so the folders can be removed.
+    $lockHolders = Get-Process -ErrorAction SilentlyContinue | Where-Object {
+        $_.ProcessName -match 'ServiceHost|SyncTool|Sapera' -or
+        ($_.Path -and $_.Path -like "$BasePath*")
+    }
+    foreach ($proc in $lockHolders) {
+        Write-Host "  Stopping lock-holder: $($proc.ProcessName) (PID $($proc.Id))" -ForegroundColor DarkYellow
+        try { Stop-Process -Id $proc.Id -Force -ErrorAction Stop } catch {}
+    }
+
+    $dirs = Get-ChildItem -Path $BasePath -Directory -Recurse -Force -ErrorAction SilentlyContinue |
+        Where-Object {
+            ($_.Name -eq 'bin' -or $_.Name -eq 'obj') -and
+            $_.FullName -notmatch '\\(node_modules|packages)\\' -and
+            $_.FullName -notmatch '\\Build\\'
+        }
+    $failed = @()
+    foreach ($d in $dirs) {
+        if (-not (Test-Path -LiteralPath $d.FullName)) { continue }
+        try {
+            Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction Stop
+        } catch {
+            $failed += $d.FullName
+        }
+    }
+    if ($failed.Count -gt 0) {
+        Write-Host "  WARNING: $($failed.Count) folder(s) still locked (a process may not have released them):" -ForegroundColor Red
+        $failed | ForEach-Object { Write-Host "    $_" -ForegroundColor Red }
+        Write-Host "  Continuing - init.cmd will retry the deletion." -ForegroundColor DarkYellow
+    } else {
+        Write-Host "  Cleared $($dirs.Count) bin/obj folder(s)." -ForegroundColor DarkGreen
+    }
+}
+
 Push-Location $root
 try {
     # 0) Clear all databases
@@ -125,9 +189,17 @@ try {
 
     # 1) init.cmd
     if ($runInit -eq "y") {
+        Clear-BinObj -BasePath $root
         Run-Step "init.cmd" "init.cmd"
     } else {
         Write-Host "`n>>> Skipping init.cmd <<<" -ForegroundColor Yellow
+    }
+
+    # 1.5) Merge FTP creds into source app.config (before build so bin picks them up)
+    if ($mergeCreds -eq "y") {
+        Merge-DmrFtpCreds (Join-Path $PSScriptRoot "configs\Dmr\Web\app.merge.config") (Join-Path $root "Dmr\Web\app.config")
+    } else {
+        Write-Host "`n>>> Skipping FTP creds merge <<<" -ForegroundColor Yellow
     }
 
     # 2) Build C# solution (Debug, skips WiX, includes codegen prebuild)
@@ -183,8 +255,9 @@ try {
 
     # 7) DMR inventory seed data
     if ($seedDmrData -eq "y") {
-        # 7a) Seed DMR vehicle data — resolve branch-specific DB name (Crs#<branch>#Dmr)
-        $dmrSeedSql = Join-Path $root "Tests\ApiTests\DmrSeedData\seed-dmr-vehicles.sql"
+        # 7a) Seed DMR vehicle data - resolve branch-specific DB name (Crs#<branch>#Dmr)
+        # SQL lives next to this script (kept out of the repo), not under Tests/ApiTests.
+        $dmrSeedSql = Join-Path $PSScriptRoot "seed-dmr-vehicles.sql"
         $dbFile = Get-ChildItem -Path $root -Filter ".db.*" -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($dbFile) {
             $branchDbPart = $dbFile.Name.Substring(4)

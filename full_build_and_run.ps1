@@ -1,4 +1,4 @@
-$root = Get-Location
+﻿$root = Get-Location
 Write-Host "`n=== Using folder: $root ===" -ForegroundColor Cyan
 
 if (-not (Test-Path (Join-Path $root "init.cmd"))) {
